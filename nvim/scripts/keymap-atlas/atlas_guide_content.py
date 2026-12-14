@@ -50,6 +50,11 @@ CORE_SECTIONS = [
         ("Debugging loop", [("Toggle breakpoint", "Mark the next place execution should pause."), ("Continue", "Run to the next breakpoint."), ("Step over / into / out", "Move through execution without losing the current state."), ("Inspect UI", "Open debugger panels for variables, stack, and console.")]),
         ("Code navigation", [("Definition / references", "Jump to where a symbol is defined or used."), ("Rename", "Apply a language-aware rename through the LSP."), ("Code action", "See available fixes and refactors."), ("Diagnostics", "Move through editor-reported problems before changing code.")]),
     ], "The complete appendix has the exact current keys. This page teaches the workflow first so it remains useful even when those keys evolve."),
+    ("LeetCode terminal practice", "LeetCode opens in its own tab • your existing editor session stays intact", [
+        ("Choose a problem", [("Space p o", "Open the LeetCode dashboard."), ("Space p l", "Browse and filter the complete problem list."), ("Space p r", "Open a random problem."), ("Space p d", "Open the daily challenge.")]),
+        ("Solve and check", [("Space p a", "Choose the language for the current solution; Python 3 is the default."), ("Space p t", "Run the current solution against the visible test cases."), ("Space p c", "Open the test console and edit cases."), ("Space p i", "Show problem details, constraints, and metadata.")]),
+        ("Keep control", [("Space p s", "Submit only after a local test run looks right."), ("Space p R", "Reset to the starter template when you want a clean restart."), ("Space p S", "Restore your latest submitted code."), ("Space p x", "Exit LeetCode and return to the earlier tab and directory.")]),
+    ], "Use the normal learning loop: identify the pattern before coding, solve without hints for a bounded time, test edge cases, then record the recognition cue and mistake. The complete command appendix documents the less-frequent :Leet commands too."),
 ]
 
 # Stable Neovim reference material. These are deliberately separate from the
@@ -98,6 +103,27 @@ BUILTIN_COMMANDS = [
     ("Plugins", ":Lazy", "Open Lazy.nvim's plugin manager."),
     ("Plugins", ":Mason", "Open Mason's package manager for LSP servers and tools."),
     ("Plugins", ":Telescope {picker}", "Open a Telescope picker such as find_files, live_grep, buffers, or help_tags."),
+    ("LeetCode", ":Leet", "Open the LeetCode dashboard in a dedicated tab."),
+    ("LeetCode", ":Leet list [status={status} difficulty={difficulty}]", "Browse cached LeetCode problems; optionally filter by solved status or difficulty."),
+    ("LeetCode", ":Leet random [status={status} difficulty={difficulty} tags={tags}]", "Open a random problem, optionally filtered by status, difficulty, or topic tags."),
+    ("LeetCode", ":Leet daily", "Open today’s daily LeetCode problem."),
+    ("LeetCode", ":Leet tabs", "Choose among currently open LeetCode problem tabs."),
+    ("LeetCode", ":Leet lang", "Choose the language for the current solution."),
+    ("LeetCode", ":Leet run / :Leet test", "Run the current solution against its test cases."),
+    ("LeetCode", ":Leet console", "Open the test-case and result console for the current problem."),
+    ("LeetCode", ":Leet submit", "Submit the current solution to LeetCode."),
+    ("LeetCode", ":Leet info", "Show information for the current problem."),
+    ("LeetCode", ":Leet yank", "Copy the current solution’s code section."),
+    ("LeetCode", ":Leet open", "Open the current problem in the default browser."),
+    ("LeetCode", ":Leet reset", "Replace the current solution with LeetCode’s starter template."),
+    ("LeetCode", ":Leet last_submit", "Replace the code section with the most recently submitted solution."),
+    ("LeetCode", ":Leet restore", "Restore the default LeetCode question layout."),
+    ("LeetCode", ":Leet inject", "Re-inject the current editor code while keeping the solution section."),
+    ("LeetCode", ":Leet fold", "Fold the current question’s import section."),
+    ("LeetCode", ":Leet desc / :Leet desc stats", "Toggle the problem description / its statistics panel."),
+    ("LeetCode", ":Leet cookie update / :Leet cookie delete", "Store a refreshed local LeetCode browser-session cookie / remove it and log out. Never commit or share the cookie."),
+    ("LeetCode", ":Leet cache update", "Refresh the locally cached LeetCode problem catalogue."),
+    ("LeetCode", ":Leet exit", "Close LeetCode and return to the prior Neovim session."),
 ]
 
 BUILTIN_FUNCTIONS = [
@@ -153,4 +179,5 @@ INDEX_PROMPTS = [
     ("Code help", "diagnostic, format, completion, inlay hint, LSP, snippet, code action, rename, definition"),
     ("Git", "hunk, stage, reset, blame, diff, branch, commit, LazyGit"),
     ("Writing, spelling & lint fixes", "Markdown, link, preview, table, spellcheck, misspelled word, spelling suggestion, dictionary, TODO, lint, markdownlint, diagnostic, warning, fix, format, Prettier"),
+    ("LeetCode practice", "LeetCode, practice, daily challenge, random problem, test case, submit, solution language, coding interview"),
 ]
