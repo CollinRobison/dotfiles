@@ -168,9 +168,18 @@ Use `/models-cost` for a separate picker of all authenticated models. It display
 
 ## Questionnaires
 
-The separate `extensions/pi-questionnaire.ts` extension provides the LLM-callable `question` and `questionnaire` tools. `questionnaire` supports revisitable multi-question tabs, explicit `multiSelect` checkbox questions, `Other / write your own`, and a final review step.
+The separate `extensions/pi-questionnaire.ts` extension provides the LLM-callable `question` and `questionnaire` tools. In Pi's terminal, it keeps revisitable multi-question tabs, explicit `multiSelect` checkbox questions, `Other / write your own`, and a final review step.
 
-Every question is required before submission, including multi-select questions. Free-text `Other / write your own` is available by default for every question; callers can explicitly set `allowOther: false` to hide it. `pi-alerts` only supplies notifications while input is needed.
+In Paseo and other Pi RPC clients that implement extension UI dialogs, the same tools use standard select/input requests instead of terminal components. Questions appear sequentially; multi-select uses repeated choices with `[x]` markers and a `Done selecting` action. The review dialog lets you edit earlier answers before submitting. No Paseo patch or custom client protocol is required. Print/JSON mode cannot collect input and returns a clear error rather than an assumed answer.
+
+Every question is required before submission, including multi-select questions. Free-text `Other / write your own` is available by default for every question; callers can explicitly set `allowOther: false` to hide it. Cancelling the questionnaire leaves any partial answers unsubmitted. `pi-alerts` only supplies notifications while input is needed.
+
+Run the regression tests against an installed Pi package (including terminal-component tests and a real RPC child process, without model calls):
+
+```bash
+PI_PACKAGE_DIR=/path/to/node_modules/@earendil-works/pi-coding-agent \
+  node --test .pi/tests/pi-questionnaire.test.mjs
+```
 
 ## Security
 
