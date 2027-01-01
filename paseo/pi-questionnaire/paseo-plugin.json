@@ -1,0 +1,8 @@
+{
+  "id": "pi-questionnaire",
+  "name": "Pi questionnaire",
+  "requirements": {
+    "paseo": ">=0.23.2",
+    "app": ">=0.23.2"
+  }
+}

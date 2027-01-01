@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Editor, type EditorTheme, Key, matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { request } from "node:http";
 
 type RawQuestionOption = string | { value?: string; label: string; description?: string };
 type RawQuestion = {
@@ -61,10 +62,50 @@ type NativeQuestionnaireBridge = {
 	collect: (ctx: ExtensionContext, questions: Question[], signal?: AbortSignal) => Promise<string | undefined>;
 };
 
+async function collectLocalQuestionnaire(questions: Question[], signal?: AbortSignal): Promise<string | undefined> {
+	if (signal?.aborted) return undefined;
+	return new Promise((resolve, reject) => {
+		const req = request({
+			socketPath: process.env.PI_QUESTIONNAIRE_SOCKET,
+			path: "/collect", method: "POST", signal,
+			headers: {
+				"content-type": "application/json",
+				"x-agent-id": process.env.PI_QUESTIONNAIRE_AGENT,
+				authorization: `Bearer ${process.env.PI_QUESTIONNAIRE_TOKEN}`,
+			},
+		}, (response) => {
+			if (response.statusCode !== 200) {
+				response.resume();
+				reject(new Error(`Local questionnaire plugin returned HTTP ${response.statusCode}.`));
+				return;
+			}
+			let body = "";
+			response.setEncoding("utf8");
+			response.on("data", (chunk: string) => {
+				body += chunk;
+				if (body.length > 1024 * 1024) response.destroy(new Error("Questionnaire response is too large."));
+			});
+			response.on("end", () => {
+				try {
+					const payload = JSON.parse(body);
+					resolve(payload.status === "cancelled" ? undefined : body);
+				} catch (error) { reject(error); }
+			});
+			response.on("error", reject);
+		});
+		req.on("error", (error) => {
+			if (signal?.aborted) resolve(undefined);
+			else reject(new Error("Local questionnaire plugin is unavailable. Reload the plugin or open a fresh Pi agent.", { cause: error }));
+		});
+		req.end(JSON.stringify(questions));
+	});
+}
+
 async function collectNativeQuestionnaire(ctx: ExtensionContext, questions: Question[], signal?: AbortSignal): Promise<QuestionnaireResult | undefined> {
 	const bridge = Reflect.get(globalThis, Symbol.for("@getpaseo/pi-questionnaire:v1")) as NativeQuestionnaireBridge | undefined;
-	if (bridge?.version !== 1 || typeof bridge.collect !== "function") return undefined;
-	const value = await bridge.collect(ctx, questions, signal);
+	const local = process.env.PI_QUESTIONNAIRE_SOCKET && process.env.PI_QUESTIONNAIRE_AGENT && process.env.PI_QUESTIONNAIRE_TOKEN;
+	if (!local && (bridge?.version !== 1 || typeof bridge.collect !== "function")) return undefined;
+	const value = local ? await collectLocalQuestionnaire(questions, signal) : await bridge!.collect(ctx, questions, signal);
 	if (value === undefined || signal?.aborted) return { answers: {}, cancelled: true };
 	const payload: unknown = JSON.parse(value);
 	if (!payload || typeof payload !== "object" || !("status" in payload)) throw new Error("Invalid native questionnaire response.");
