@@ -56,6 +56,45 @@ function normalizeQuestions(raw: RawQuestion[]): Question[] {
 	return raw.map(normalizeQuestion);
 }
 
+type NativeQuestionnaireBridge = {
+	version: number;
+	collect: (ctx: ExtensionContext, questions: Question[], signal?: AbortSignal) => Promise<string | undefined>;
+};
+
+async function collectNativeQuestionnaire(ctx: ExtensionContext, questions: Question[], signal?: AbortSignal): Promise<QuestionnaireResult | undefined> {
+	const bridge = Reflect.get(globalThis, Symbol.for("@getpaseo/pi-questionnaire:v1")) as NativeQuestionnaireBridge | undefined;
+	if (bridge?.version !== 1 || typeof bridge.collect !== "function") return undefined;
+	const value = await bridge.collect(ctx, questions, signal);
+	if (value === undefined || signal?.aborted) return { answers: {}, cancelled: true };
+	const payload: unknown = JSON.parse(value);
+	if (!payload || typeof payload !== "object" || !("status" in payload)) throw new Error("Invalid native questionnaire response.");
+	if (payload.status === "unsupported") {
+		ctx.ui.notify("This Paseo app needs an update for questionnaire tabs. Continuing with standard question dialogs.", "warning");
+		return undefined;
+	}
+	if (payload.status !== "submitted" || !("responses" in payload) || !Array.isArray(payload.responses) || payload.responses.length !== questions.length) {
+		throw new Error("Invalid native questionnaire response: every question needs an answer.");
+	}
+	const responses: unknown[] = payload.responses;
+	const answers = questions.map((question, index) => {
+		const response: unknown = responses[index];
+		if (!response || typeof response !== "object" || !("selectedOptions" in response) || !Array.isArray(response.selectedOptions) || !("otherText" in response) || typeof response.otherText !== "string") {
+			throw new Error("Invalid native questionnaire answer.");
+		}
+		const selected: unknown[] = response.selectedOptions;
+		const text = response.otherText.trim();
+		if (selected.some((option) => typeof option !== "number" || !Number.isInteger(option) || option < 0 || option >= question.options.length) ||
+			new Set(selected).size !== selected.length || (text && !question.allowOther) ||
+			(!question.multiSelect && (selected.length > 1 || (selected.length > 0 && text))) || (!selected.length && !text)) {
+			throw new Error("Invalid native questionnaire selection.");
+		}
+		const values = question.options.filter((_option, i) => selected.includes(i)).map((option) => option.value);
+		if (text) values.push(text);
+		return [question.id, question.multiSelect ? values : values[0]];
+	});
+	return { answers: Object.fromEntries(answers), cancelled: false };
+}
+
 // RPC clients cannot render custom TUI components. Use only standard Pi dialogs
 // here so Paseo and other extension_ui_request clients need no custom protocol.
 async function collectDialogQuestionnaire(ctx: ExtensionContext, questions: Question[], signal?: AbortSignal): Promise<QuestionnaireResult> {
@@ -136,7 +175,9 @@ async function collectDialogQuestionnaire(ctx: ExtensionContext, questions: Ques
 
 async function collectQuestionnaire(ctx: ExtensionContext, questions: Question[], signal?: AbortSignal): Promise<QuestionnaireResult> {
 	if (signal?.aborted) return { answers: {}, cancelled: true };
-	if (ctx.mode !== "tui") return collectDialogQuestionnaire(ctx, questions, signal);
+	if (ctx.mode !== "tui") {
+		return (await collectNativeQuestionnaire(ctx, questions, signal)) ?? collectDialogQuestionnaire(ctx, questions, signal);
+	}
 	let removeAbortListener = () => {};
 	return (await ctx.ui.custom<QuestionnaireResult>((tui, theme, _keybindings, done) => {
 		const onAbort = () => done({ answers: {}, cancelled: true });
@@ -443,7 +484,7 @@ export default function piQuestionnaire(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "questionnaire",
 		label: "Questionnaire",
-		description: "Ask one or more questions with single-select or explicit multi-select choices and an Other / write your own option. Terminal: revisitable tabs. RPC clients such as Paseo: standard dialogs with review and editing.",
+		description: "Ask one or more questions with single-select or explicit multi-select choices and an Other / write your own option. Terminal and supported Paseo versions: revisitable question tabs with one final submission. Other RPC clients: standard dialogs with review and editing.",
 		executionMode: "sequential",
 		parameters: Type.Object({
 			questions: Type.Array(Type.Object({

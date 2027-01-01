@@ -170,7 +170,9 @@ Use `/models-cost` for a separate picker of all authenticated models. It display
 
 The separate `extensions/pi-questionnaire.ts` extension provides the LLM-callable `question` and `questionnaire` tools. In Pi's terminal, it keeps revisitable multi-question tabs, explicit `multiSelect` checkbox questions, `Other / write your own`, and a final review step.
 
-In Paseo and other Pi RPC clients that implement extension UI dialogs, the same tools use standard select/input requests instead of terminal components. Questions appear sequentially; multi-select uses repeated choices with `[x]` markers and a `Done selecting` action. The review dialog lets you edit earlier answers before submitting. No Paseo patch or custom client protocol is required. Print/JSON mode cannot collect input and returns a clear error rather than an assumed answer.
+With Paseo's [native questionnaire bridge](https://github.com/getpaseo/paseo/pull/15803) and an updated app, the same tools show all questions in one form. Switch between the question tabs, keep checked options and custom text, and submit all answers once. The extension detects Paseo's versioned bridge automatically; terminal use never takes this path.
+
+Other Pi RPC clients, older Paseo daemons, and older Paseo apps use standard select/input dialogs. Questions appear sequentially; multi-select uses repeated choices with `[x]` markers and a `Done selecting` action. The review dialog lets you edit earlier answers before submitting. An older app that cannot return lossless native answers shows a warning before restarting with those standard dialogs. Print/JSON mode cannot collect input and returns a clear error rather than an assumed answer.
 
 Every question is required before submission, including multi-select questions. Free-text `Other / write your own` is available by default for every question; callers can explicitly set `allowOther: false` to hide it. Cancelling the questionnaire leaves any partial answers unsubmitted. `pi-alerts` only supplies notifications while input is needed.
 

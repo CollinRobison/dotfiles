@@ -73,6 +73,93 @@ function terminal(keys, { after, customResult } = {}) {
 	};
 }
 
+const nativeKey = Symbol.for("@getpaseo/pi-questionnaire:v1");
+function nativeBridge(t, collect) {
+	const previous = globalThis[nativeKey];
+	globalThis[nativeKey] = { version: 1, collect };
+	t.after(() => {
+		if (previous === undefined) delete globalThis[nativeKey];
+		else globalThis[nativeKey] = previous;
+	});
+}
+
+test("native Paseo form returns the entire questionnaire once, preserving values and custom commas", async (t) => {
+	const controller = new AbortController();
+	let calls = 0;
+	const ui = dialogs([]);
+	nativeBridge(t, async (ctx, questions, signal) => {
+		calls++;
+		assert.equal(ctx, ui.ctx);
+		assert.equal(signal, controller.signal);
+		assert.equal(questions.length, 2);
+		return JSON.stringify({ status: "submitted", responses: [
+			{ selectedOptions: [1], otherText: "" },
+			{ selectedOptions: [1, 0], otherText: "custom, text" },
+		] });
+	});
+	const result = await execute("questionnaire", { questions: [
+		q({ options: [{ label: "Duplicate", value: "first" }, { label: "Duplicate", value: "second" }] }),
+		q({ id: "scope", multiSelect: true }),
+	] }, ui.ctx, controller.signal);
+	assert.deepEqual(result.details, { answers: { goal: "second", scope: ["Build", "Review", "custom, text"] }, cancelled: false });
+	assert.equal(calls, 1);
+	ui.complete();
+});
+
+test("native single-question tool preserves its public answer contract", async (t) => {
+	nativeBridge(t, async () => JSON.stringify({ status: "submitted", responses: [{ selectedOptions: [], otherText: "custom" }] }));
+	const result = await execute("question", { question: "Choose", options: [{ label: "Preset" }] }, dialogs([]).ctx);
+	assert.deepEqual(result.details, { answer: "custom", question: "Choose", cancelled: false });
+});
+
+test("native form abort ignores a late submitted answer", async (t) => {
+	const controller = new AbortController();
+	nativeBridge(t, async () => {
+		controller.abort();
+		return JSON.stringify({ status: "submitted", responses: [{ selectedOptions: [0], otherText: "" }] });
+	});
+	const result = await execute("questionnaire", { questions: [q()] }, dialogs([]).ctx, controller.signal);
+	assert.deepEqual(result.details, { answers: {}, cancelled: true });
+});
+
+test("native form rejects custom text when Other is disabled", async (t) => {
+	nativeBridge(t, async () => JSON.stringify({ status: "submitted", responses: [{ selectedOptions: [], otherText: "custom" }] }));
+	await assert.rejects(execute("questionnaire", { questions: [q({ allowOther: false })] }, dialogs([]).ctx), /native questionnaire/i);
+});
+
+test("native form dismissal cancels everything without opening fallback dialogs", async (t) => {
+	nativeBridge(t, async () => undefined);
+	const ui = dialogs([]);
+	const result = await execute("questionnaire", { questions: [q()] }, ui.ctx);
+	assert.deepEqual(result.details, { answers: {}, cancelled: true });
+	ui.complete();
+});
+
+test("terminal does not use an advertised native bridge", async (t) => {
+	nativeBridge(t, () => assert.fail("Terminal must keep its tabs"));
+	const ui = terminal(["\r"]);
+	const result = await execute("questionnaire", { questions: [q()] }, ui.ctx);
+	assert.equal(result.details.answers.goal, "Build");
+});
+
+test("older Paseo apps explicitly fall back to standard dialogs", async (t) => {
+	nativeBridge(t, async () => JSON.stringify({ status: "unsupported" }));
+	const ui = dialogs([{ reply: ({ options }) => options[0] }]);
+	const notifications = [];
+	ui.ctx.ui.notify = (...args) => notifications.push(args);
+	const result = await execute("questionnaire", { questions: [q()] }, ui.ctx);
+	assert.equal(result.details.answers.goal, "Build");
+	assert.equal(notifications.length, 1);
+	ui.complete();
+});
+
+for (const responses of [[], [{ selectedOptions: [9], otherText: "" }], [{ selectedOptions: [0, 0], otherText: "" }], [{ selectedOptions: [0, 1], otherText: "" }], [{ selectedOptions: [], otherText: "" }], [{ selectedOptions: [0], otherText: "extra" }]]) {
+	test(`native form rejects invalid answers: ${JSON.stringify(responses)}`, async (t) => {
+		nativeBridge(t, async () => JSON.stringify({ status: "submitted", responses }));
+		await assert.rejects(execute("questionnaire", { questions: [q()] }, dialogs([]).ctx), /native questionnaire/i);
+	});
+}
+
 const pick = (index) => ({ reply: ({ options }) => options[index] });
 const named = (value) => ({ reply: ({ options }) => {
 	assert.ok(options.includes(value), `Missing action ${value}: ${options}`);
