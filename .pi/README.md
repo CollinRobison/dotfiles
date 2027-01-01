@@ -168,9 +168,20 @@ Use `/models-cost` for a separate picker of all authenticated models. It display
 
 ## Questionnaires
 
-The separate `extensions/pi-questionnaire.ts` extension provides the LLM-callable `question` and `questionnaire` tools. `questionnaire` supports revisitable multi-question tabs, explicit `multiSelect` checkbox questions, `Other / write your own`, and a final review step.
+The separate `extensions/pi-questionnaire.ts` extension provides the LLM-callable `question` and `questionnaire` tools. In Pi's terminal, it keeps revisitable multi-question tabs, explicit `multiSelect` checkbox questions, `Other / write your own`, and a final review step.
 
-Every question is required before submission, including multi-select questions. Free-text `Other / write your own` is available by default for every question; callers can explicitly set `allowOther: false` to hide it. `pi-alerts` only supplies notifications while input is needed.
+For this personal Paseo setup, install the [local questionnaire plugin](../paseo/pi-questionnaire/README.md). The same tools then show all questions in one native chat form. Switch between question tabs, keep checked options and custom text, and submit all answers once. The plugin injects a private Unix-socket bridge into Pi launches; open a fresh agent after installing it. No Paseo fork or upstream change is required, and terminal use never takes this path.
+
+Pi RPC clients without a bridge, including Paseo without the plugin, use standard select/input dialogs. Questions appear sequentially; multi-select uses repeated choices with `[x]` markers and a `Done selecting` action. The review dialog lets you edit earlier answers before submitting. The optional versioned in-process bridge remains supported for compatible RPC hosts. Print/JSON mode cannot collect input and returns a clear error rather than an assumed answer.
+
+Every question is required before submission, including multi-select questions. Free-text `Other / write your own` is available by default for every question; callers can explicitly set `allowOther: false` to hide it. Cancelling the questionnaire leaves any partial answers unsubmitted. `pi-alerts` only supplies notifications while input is needed.
+
+Run the regression tests against an installed Pi package (including terminal-component tests and a real RPC child process, without model calls):
+
+```bash
+PI_PACKAGE_DIR=/path/to/node_modules/@earendil-works/pi-coding-agent \
+  node --test .pi/tests/pi-questionnaire.test.mjs
+```
 
 ## Security
 

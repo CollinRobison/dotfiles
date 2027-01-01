@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Editor, type EditorTheme, Key, matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { request } from "node:http";
 
 type RawQuestionOption = string | { value?: string; label: string; description?: string };
 type RawQuestion = {
@@ -56,8 +57,173 @@ function normalizeQuestions(raw: RawQuestion[]): Question[] {
 	return raw.map(normalizeQuestion);
 }
 
-async function collectQuestionnaire(ctx: ExtensionContext, questions: Question[]): Promise<QuestionnaireResult> {
+type NativeQuestionnaireBridge = {
+	version: number;
+	collect: (ctx: ExtensionContext, questions: Question[], signal?: AbortSignal) => Promise<string | undefined>;
+};
+
+async function collectLocalQuestionnaire(questions: Question[], signal?: AbortSignal): Promise<string | undefined> {
+	if (signal?.aborted) return undefined;
+	return new Promise((resolve, reject) => {
+		const req = request({
+			socketPath: process.env.PI_QUESTIONNAIRE_SOCKET,
+			path: "/collect", method: "POST", signal,
+			headers: {
+				"content-type": "application/json",
+				"x-agent-id": process.env.PI_QUESTIONNAIRE_AGENT,
+				authorization: `Bearer ${process.env.PI_QUESTIONNAIRE_TOKEN}`,
+			},
+		}, (response) => {
+			if (response.statusCode !== 200) {
+				response.resume();
+				reject(new Error(`Local questionnaire plugin returned HTTP ${response.statusCode}.`));
+				return;
+			}
+			let body = "";
+			response.setEncoding("utf8");
+			response.on("data", (chunk: string) => {
+				body += chunk;
+				if (body.length > 1024 * 1024) response.destroy(new Error("Questionnaire response is too large."));
+			});
+			response.on("end", () => {
+				try {
+					const payload = JSON.parse(body);
+					resolve(payload.status === "cancelled" ? undefined : body);
+				} catch (error) { reject(error); }
+			});
+			response.on("error", reject);
+		});
+		req.on("error", (error) => {
+			if (signal?.aborted) resolve(undefined);
+			else reject(new Error("Local questionnaire plugin is unavailable. Reload the plugin or open a fresh Pi agent.", { cause: error }));
+		});
+		req.end(JSON.stringify(questions));
+	});
+}
+
+async function collectNativeQuestionnaire(ctx: ExtensionContext, questions: Question[], signal?: AbortSignal): Promise<QuestionnaireResult | undefined> {
+	const bridge = Reflect.get(globalThis, Symbol.for("@getpaseo/pi-questionnaire:v1")) as NativeQuestionnaireBridge | undefined;
+	const local = process.env.PI_QUESTIONNAIRE_SOCKET && process.env.PI_QUESTIONNAIRE_AGENT && process.env.PI_QUESTIONNAIRE_TOKEN;
+	if (!local && (bridge?.version !== 1 || typeof bridge.collect !== "function")) return undefined;
+	const value = local ? await collectLocalQuestionnaire(questions, signal) : await bridge!.collect(ctx, questions, signal);
+	if (value === undefined || signal?.aborted) return { answers: {}, cancelled: true };
+	const payload: unknown = JSON.parse(value);
+	if (!payload || typeof payload !== "object" || !("status" in payload)) throw new Error("Invalid native questionnaire response.");
+	if (payload.status === "unsupported") {
+		ctx.ui.notify("This Paseo app needs an update for questionnaire tabs. Continuing with standard question dialogs.", "warning");
+		return undefined;
+	}
+	if (payload.status !== "submitted" || !("responses" in payload) || !Array.isArray(payload.responses) || payload.responses.length !== questions.length) {
+		throw new Error("Invalid native questionnaire response: every question needs an answer.");
+	}
+	const responses: unknown[] = payload.responses;
+	const answers = questions.map((question, index) => {
+		const response: unknown = responses[index];
+		if (!response || typeof response !== "object" || !("selectedOptions" in response) || !Array.isArray(response.selectedOptions) || !("otherText" in response) || typeof response.otherText !== "string") {
+			throw new Error("Invalid native questionnaire answer.");
+		}
+		const selected: unknown[] = response.selectedOptions;
+		const text = response.otherText.trim();
+		if (selected.some((option) => typeof option !== "number" || !Number.isInteger(option) || option < 0 || option >= question.options.length) ||
+			new Set(selected).size !== selected.length || (text && !question.allowOther) ||
+			(!question.multiSelect && (selected.length > 1 || (selected.length > 0 && text))) || (!selected.length && !text)) {
+			throw new Error("Invalid native questionnaire selection.");
+		}
+		const values = question.options.filter((_option, i) => selected.includes(i)).map((option) => option.value);
+		if (text) values.push(text);
+		return [question.id, question.multiSelect ? values : values[0]];
+	});
+	return { answers: Object.fromEntries(answers), cancelled: false };
+}
+
+// RPC clients cannot render custom TUI components. Use only standard Pi dialogs
+// here so Paseo and other extension_ui_request clients need no custom protocol.
+async function collectDialogQuestionnaire(ctx: ExtensionContext, questions: Question[], signal?: AbortSignal): Promise<QuestionnaireResult> {
+	const answers = new Map<string, AnswerValue>();
+	const selected = new Map<string, Set<number>>();
+	const custom = new Map<string, string>();
+	const result = (cancelled: boolean): QuestionnaireResult => ({ answers: Object.fromEntries(answers), cancelled });
+	const select = async (title: string, choices: string[]) => {
+		if (signal?.aborted) return undefined;
+		const choice = await ctx.ui.select(title, choices, { signal });
+		return signal?.aborted ? undefined : choice;
+	};
+
+	async function ask(question: Question, index: number): Promise<boolean> {
+		const indexes = selected.get(question.id) ?? new Set<number>();
+		selected.set(question.id, indexes);
+		const title = `${index + 1}/${questions.length} · ${question.label}\n${question.prompt}`;
+		while (!signal?.aborted) {
+			const options = question.options.map((option, i) =>
+				`${i + 1}. ${question.multiSelect ? (indexes.has(i) ? "[x] " : "[ ] ") : ""}${option.label}${option.description ? ` — ${option.description}` : ""}`);
+			const other = `Other / write your own${custom.has(question.id) ? `: ${custom.get(question.id)}` : ""}`;
+			const hasAnswer = indexes.size > 0 || custom.has(question.id);
+			const done = "Done selecting";
+			const clear = "Clear selection";
+			const choices = [...options, ...(question.allowOther ? [other] : []),
+				...(question.multiSelect && hasAnswer ? [done, clear] : [])];
+			const choice = await select(title, choices);
+			if (choice === undefined) return false;
+			const optionIndex = options.indexOf(choice);
+			if (optionIndex >= 0) {
+				if (!question.multiSelect) {
+					indexes.clear();
+					custom.delete(question.id);
+				}
+				if (indexes.has(optionIndex)) indexes.delete(optionIndex);
+				else indexes.add(optionIndex);
+			} else if (question.allowOther && choice === other) {
+				const text = await ctx.ui.input(title, "Write your answer", { signal });
+				if (signal?.aborted) return false;
+				// Dismissing Other returns to the choices without discarding a saved answer.
+				if (!text?.trim()) continue;
+				if (!question.multiSelect) indexes.clear();
+				custom.set(question.id, text.trim());
+			} else if (question.multiSelect && hasAnswer && choice === clear) {
+				indexes.clear();
+				custom.delete(question.id);
+				answers.delete(question.id);
+				continue;
+			} else if (!(question.multiSelect && hasAnswer && choice === done)) {
+				// Never turn an unexpected client response into an approved answer.
+				continue;
+			}
+			const values = question.options.filter((_option, i) => indexes.has(i)).map((option) => option.value);
+			const text = custom.get(question.id);
+			if (text) values.push(text);
+			if (values.length) answers.set(question.id, question.multiSelect ? values : values[0]);
+			else answers.delete(question.id);
+			if (!question.multiSelect || choice === done) return true;
+		}
+		return false;
+	}
+
+	for (let i = 0; i < questions.length; i++) {
+		if (!(await ask(questions[i], i))) return result(true);
+	}
+	if (questions.length === 1 && !questions[0].multiSelect) return result(false);
+	while (!signal?.aborted) {
+		const summary = questions.map((q) => `${q.label}: ${JSON.stringify(answers.get(q.id))}`).join("\n");
+		const edits = questions.map((q, i) => `Edit ${i + 1}. ${q.label}`);
+		const choice = await select(`Review answers\n${summary}`, ["Submit answers", ...edits]);
+		if (choice === undefined) return result(true);
+		if (choice === "Submit answers") return result(false);
+		const index = edits.indexOf(choice);
+		if (index >= 0 && !(await ask(questions[index], index))) return result(true);
+	}
+	return result(true);
+}
+
+async function collectQuestionnaire(ctx: ExtensionContext, questions: Question[], signal?: AbortSignal): Promise<QuestionnaireResult> {
+	if (signal?.aborted) return { answers: {}, cancelled: true };
+	if (ctx.mode !== "tui") {
+		return (await collectNativeQuestionnaire(ctx, questions, signal)) ?? collectDialogQuestionnaire(ctx, questions, signal);
+	}
+	let removeAbortListener = () => {};
 	return (await ctx.ui.custom<QuestionnaireResult>((tui, theme, _keybindings, done) => {
+		const onAbort = () => done({ answers: {}, cancelled: true });
+		signal?.addEventListener("abort", onAbort, { once: true });
+		removeAbortListener = () => signal?.removeEventListener("abort", onAbort);
 		let currentTab = 0;
 		let inputMode = false;
 		let inputQuestionId: string | undefined;
@@ -100,7 +266,7 @@ async function collectQuestionnaire(ctx: ExtensionContext, questions: Question[]
 		const customFor = (question: Question) => customAnswers.get(question.id)?.trim() ?? "";
 
 		function buildAnswers(): Record<string, AnswerValue> {
-			const result: Record<string, AnswerValue> = {};
+			const result: Record<string, AnswerValue> = Object.create(null);
 			for (const question of questions) {
 				const selected = selectedFor(question);
 				const values = question.options
@@ -153,6 +319,7 @@ async function collectQuestionnaire(ctx: ExtensionContext, questions: Question[]
 				else selected.add(index);
 			} else {
 				selected.clear();
+				customAnswers.delete(question.id);
 				selected.add(index);
 			}
 		}
@@ -163,6 +330,7 @@ async function collectQuestionnaire(ctx: ExtensionContext, questions: Question[]
 			if (!question) return;
 			const text = value.trim();
 			if (text) {
+				if (!question.multiSelect) selectedFor(question).clear();
 				customAnswers.set(question.id, text);
 				selectedFor(question).add(otherIndex(question));
 			} else {
@@ -311,7 +479,16 @@ async function collectQuestionnaire(ctx: ExtensionContext, questions: Question[]
 		}
 
 		return { render, invalidate: () => { cachedLines = undefined; }, handleInput };
-	}) as QuestionnaireResult);
+	}).finally(() => removeAbortListener())) ?? { answers: {}, cancelled: true };
+}
+
+function validateQuestions(questions: Question[]): void {
+	const ids = new Set<string>();
+	for (const question of questions) {
+		if (!question.id.trim() || ids.has(question.id)) throw new Error("Question IDs must be non-empty and unique.");
+		ids.add(question.id);
+		if (!question.options.length && !question.allowOther) throw new Error(`Question ${question.id} has no available answers.`);
+	}
 }
 
 const QuestionOptionFields = {
@@ -332,10 +509,11 @@ export default function piQuestionnaire(pi: ExtensionAPI): void {
 		description: "Ask the user to choose one option or write another answer.",
 		executionMode: "sequential",
 		parameters: Type.Object(QuestionOptionFields),
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			if (ctx.mode !== "tui") return { content: [{ type: "text", text: "Question unavailable outside interactive mode." }], details: { answer: null, cancelled: true } };
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			if (!ctx.hasUI) return { content: [{ type: "text", text: "Question requires a Pi terminal or an RPC client with extension UI support; no answer was collected." }], details: { answer: null, cancelled: true }, isError: true };
 			const question = normalizeQuestion({ id: "question", prompt: params.question, options: params.options, multiSelect: params.multiSelect, allowOther: params.allowOther }, 0);
-			const result = await collectQuestionnaire(ctx, [question]);
+			validateQuestions([question]);
+			const result = await collectQuestionnaire(ctx, [question], signal);
 			const answer = result.cancelled ? null : result.answers.question ?? (question.multiSelect ? [] : "");
 			return {
 				content: [{ type: "text", text: result.cancelled ? "User cancelled the question." : `User answer: ${JSON.stringify(answer)}` }],
@@ -347,7 +525,7 @@ export default function piQuestionnaire(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "questionnaire",
 		label: "Questionnaire",
-		description: "Ask one or more questions with revisitable tabs, single-select or explicit multi-select choices, and an Other / write your own option.",
+		description: "Ask one or more questions with single-select or explicit multi-select choices and an Other / write your own option. Terminal and supported Paseo versions: revisitable question tabs with one final submission. Other RPC clients: standard dialogs with review and editing.",
 		executionMode: "sequential",
 		parameters: Type.Object({
 			questions: Type.Array(Type.Object({
@@ -356,11 +534,13 @@ export default function piQuestionnaire(pi: ExtensionAPI): void {
 				...QuestionFields,
 			})),
 		}),
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			if (ctx.mode !== "tui") return { content: [{ type: "text", text: "Questionnaire unavailable outside interactive mode." }], details: { answers: {}, cancelled: true } };
-			if (params.questions.length === 0) return { content: [{ type: "text", text: "Questionnaire has no questions." }], details: { answers: {}, cancelled: true } };
-			const result = await collectQuestionnaire(ctx, normalizeQuestions(params.questions));
-			return { content: [{ type: "text", text: JSON.stringify(result.answers) }], details: result };
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			if (!ctx.hasUI) return { content: [{ type: "text", text: "Questionnaire requires a Pi terminal or an RPC client with extension UI support; no answers were collected." }], details: { answers: {}, cancelled: true }, isError: true };
+			if (params.questions.length === 0) return { content: [{ type: "text", text: "Questionnaire has no questions." }], details: { answers: {}, cancelled: true }, isError: true };
+			const questions = normalizeQuestions(params.questions);
+			validateQuestions(questions);
+			const result = await collectQuestionnaire(ctx, questions, signal);
+			return { content: [{ type: "text", text: result.cancelled ? "User cancelled the questionnaire; any partial answers are unsubmitted." : JSON.stringify(result.answers) }], details: result };
 		},
 	});
 }
